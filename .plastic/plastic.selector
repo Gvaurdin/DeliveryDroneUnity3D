@@ -1,0 +1,4 @@
+repository "gsaGame/My project@7972489430882@cloud"
+  path "/"
+    br "/main"
+    co "/main"
