@@ -3,7 +3,7 @@ using UnityEngine;
 
 public class Scaner : MonoBehaviour
 {
-    [SerializeField] private float _scanRadius = 20;
+    [SerializeField] private float _scanRadius = 40;
 
     private void OnDrawGizmos()
     {

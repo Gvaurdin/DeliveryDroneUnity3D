@@ -1,158 +1,216 @@
-using System.Collections;
-using System.Collections.Generic;
-using UnityEngine;
+п»їusing UnityEngine;
 
 public class Drone : MonoBehaviour
 {
-    [SerializeField] float _speed;
-    [SerializeField] Transform _base;
-    [SerializeField] Transform[] _wayPoints;
-    [SerializeField] Transform cargoPlace;
+    [Header("Motion")]
+    [SerializeField] private float _speed = 3f;
+    [SerializeField] private Transform _base;
+    [SerializeField] private Transform[] _wayPoints;
+
+    [Header("Cargo")]
+    [SerializeField] private Transform cargoPlace;
+    [SerializeField] private float dropRadius = 0.6f;
+
+    [Header("Grounding")]
+    [SerializeField] private LayerMask groundMask;        // РїРѕС‡РµРјСѓ: С‚РѕР»СЊРєРѕ Р·РµРјР»СЏ РґР»СЏ raycast
+    [SerializeField] private float groundOffset = 0.05f;  // РїРѕС‡РµРјСѓ: РёР·Р±РµР¶Р°С‚СЊ РјРµСЂС†Р°РЅРёСЏ РІ РїР»РѕСЃРєРѕСЃС‚Рё
+    [SerializeField] private float groundProbeUp = 2.0f;  // РїРѕС‡РµРјСѓ: СЃС‚Р°СЂС‚ Р»СѓС‡Р° РЅР°Рґ РґСЂРѕРЅРѕРј
+    [SerializeField] private float groundProbeDown = 5.0f;
 
     private int currentWayPont = 0;
     private bool _isHaveCommand = false;
-    private bool _isHaveResource =false;
+    private bool _isHaveResource = false;
     private Transform _target;
     private Resource tempResource;
+    private Counter homeCounter;
+    private BuildSite homeBuild;
+    private CommandCenter _cc;
 
+    private void Awake()
+    {
+        _cc = FindObjectOfType<CommandCenter>();
+    }
 
     private void Update()
     {
-        if (_isHaveCommand)
+        bool moved = false;
+
+        if (_isHaveCommand && _target != null)
         {
-            moveTarget(_target);
+            MoveTo(_target);
+            moved = true;
         }
-        else
+        else if (_isHaveResource)
         {
-            if (_isHaveResource)
+            var dropTarget = GetDropTarget();
+            if (dropTarget != null)
             {
-                moveTarget(_base);
+                if ((transform.position - dropTarget.position).sqrMagnitude <= dropRadius * dropRadius)
+                {
+                    DropAtHome();
+                }
+                else
+                {
+                    MoveTo(dropTarget);
+                    moved = true;
+                }
+            }
+            else if (_base != null)
+            {
+                MoveTo(_base);
+                moved = true;
             }
             else
             {
-                freeMove();
+                moved = FreeMove();
             }
         }
+        else
+        {
+            moved = FreeMove();
+        }
 
+        if (moved) GroundClamp(); // РїРѕС‡РµРјСѓ: РЅРµ РїРѕР·РІРѕР»СЏРµРј СѓР№С‚Рё РїРѕРґ/РЅР°Рґ РїРѕР»
     }
 
-    private void freeMove()
+    private bool FreeMove()
     {
-        transform.position = Vector3.MoveTowards(
-            transform.position,
-            _wayPoints[currentWayPont].position,
-            _speed * Time.deltaTime
-        );
-        transform.LookAt(_wayPoints[currentWayPont].position);
+        if (_wayPoints == null || _wayPoints.Length == 0) return false;
+        if (currentWayPont < 0 || currentWayPont >= _wayPoints.Length)
+            currentWayPont = 0;
+
+        MoveTo(_wayPoints[currentWayPont]);
+
+        if (Vector3.SqrMagnitude(transform.position - _wayPoints[currentWayPont].position) < 0.04f)
+            currentWayPont = (currentWayPont + 1) % _wayPoints.Length;
+
+        return true;
     }
 
-    private void moveTarget(Transform target)
+    private void MoveTo(Transform target)
     {
-        transform.position = Vector3.MoveTowards(
-            transform.position,
-            target.position,
-            _speed * Time.deltaTime
-        );
-        transform.LookAt(target.position);
+        if (target == null) return;
+        transform.position = Vector3.MoveTowards(transform.position, target.position, _speed * Time.deltaTime);
+        var look = target.position; look.y = transform.position.y;
+        transform.LookAt(look);
     }
 
     private void OnTriggerEnter(Collider other)
     {
-        if(other.gameObject.TryGetComponent(out Point point))
+        if (other.gameObject.TryGetComponent(out Point _))
         {
-            currentWayPont = ++currentWayPont % _wayPoints.Length;
+            if (_wayPoints != null && _wayPoints.Length > 0)
+                currentWayPont = (currentWayPont + 1) % _wayPoints.Length;
         }
     }
 
     private void OnCollisionEnter(Collision collision)
     {
-        if (collision.gameObject.TryGetComponent(out CommandCenter commandCenter))
+        if (_isHaveResource && collision.gameObject.TryGetComponent(out BuildSite buildSite))
         {
-            // реализорвать разгрузку ресурса, сбрасывать параметр _isHaveResource
-            // и возвращаемся в очередь
-            UnloadCargo();
-            commandCenter.AddDrone(this);
+            DropAt(buildSite, null);
+            return;
         }
-        else if (collision.gameObject.TryGetComponent(out Resource resource))
+
+        if (_isHaveResource && collision.gameObject.TryGetComponent(out Counter baseCounter))
         {
-            // загружаем ресурс, устанавливаем _isshaveres == true
-            if(_target != null && resource.transform.position == _target.position)
+            DropAt(null, baseCounter);
+            return;
+        }
+
+        if (collision.gameObject.TryGetComponent(out Resource resource))
+        {
+            if (_target != null && resource.transform == _target)
             {
                 LoadCargo(resource);
             }
         }
     }
 
-    //private void UnloadCargo()
-    //{
-    //    foreach (Transform child in transform)
-    //    {
-    //        if(child.gameObject.TryGetComponent(out Resource resource))
-    //        {
-    //            tempResource = resource;
-    //        }
-    //    }
+    // ---------- РЎРґР°С‡Р° ----------
+    private void DropAtHome()
+    {
+        if (homeBuild != null) { DropAt(homeBuild, null); return; }
+        if (homeCounter != null) { DropAt(null, homeCounter); return; }
+        UnloadCargo();
+        _cc?.AddDrone(this);
+    }
 
-    //    tempResource.transform.parent = null;
-    //    _isHaveResource = false;
-    //    _target = null;
-    //    Destroy( tempResource );
-    //}
+    private void DropAt(BuildSite build, Counter counter)
+    {
+        UnloadCargo();
+        if (build != null) build.ReceiveResource();
+        if (counter != null) counter.CounterAdd();
 
+        // Р±РµР·РѕРїР°СЃРЅС‹Р№ РѕС‚СЃРєРѕРє РїРѕ РіРѕСЂРёР·РѕРЅС‚Р°Р»Рё + РїСЂРёР·РµРјР»РµРЅРёРµ
+        var from = build != null ? build.transform : counter != null ? counter.transform : _base;
+        SafeEjectFrom(from, 1.0f);
+        GroundClamp();
+
+        _cc?.AddDrone(this);
+    }
+
+    private void SafeEjectFrom(Transform from, float distance)
+    {
+        if (from == null) return;
+
+        Vector3 dir = (transform.position - from.position);
+        dir.y = 0f;
+        if (dir.sqrMagnitude < 0.0001f) dir = Vector3.forward;
+
+        Vector3 target = from.position + dir.normalized * distance;
+        transform.position = target;
+    }
+
+    // ---------- РџСЂРёР»РµРї Рє Р·РµРјР»Рµ ----------
+    private void GroundClamp()
+    {
+        // Р»СѓС‡ РІРЅРёР· РѕС‚ С‚РѕС‡РєРё РЅР°Рґ РґСЂРѕРЅРѕРј
+        Vector3 probeStart = transform.position + Vector3.up * groundProbeUp;
+        float maxDist = groundProbeUp + groundProbeDown;
+
+        if (Physics.Raycast(probeStart, Vector3.down, out var hit, maxDist, groundMask, QueryTriggerInteraction.Ignore))
+        {
+            Vector3 p = hit.point + Vector3.up * groundOffset;
+            transform.position = new Vector3(transform.position.x, p.y, transform.position.z);
+        }
+        // РёРЅР°С‡Рµ РЅРµ С‚СЂРѕРіР°РµРј Y вЂ” Р·РЅР°С‡РёС‚, РЅРµ РїРѕРїР°Р»Рё РІ Р·РµРјР»СЋ (mask/РєРѕР»Р»Р°Р№РґРµСЂ)
+    }
+
+    // ---------- Р“СЂСѓР· ----------
     private void UnloadCargo()
     {
         tempResource = null;
-
-        foreach (Transform child in cargoPlace) // ищем среди детей cargoPlace!
+        foreach (Transform child in cargoPlace)
         {
-            if (child.gameObject.TryGetComponent(out Resource resource))
-            {
-                tempResource = resource;
-                break;
-            }
+            if (child.gameObject.TryGetComponent(out Resource res))
+            { tempResource = res; break; }
         }
 
         if (tempResource != null)
         {
-            // Вернуть физику, если нужно
-            Rigidbody rb = tempResource.GetComponent<Rigidbody>();
-            if (rb != null)
+            if (tempResource.TryGetComponent<Rigidbody>(out var rb))
             {
                 rb.isKinematic = false;
                 rb.detectCollisions = true;
             }
-
-            tempResource.transform.parent = null;
-
+            tempResource.transform.SetParent(null, true);
             Destroy(tempResource.gameObject);
             tempResource = null;
         }
 
         _isHaveResource = false;
         _target = null;
+        _isHaveCommand = false;
     }
-
-    //private void LoadCargo(Resource resource)
-    //{
-    //    resource.transform.SetParent(this.transform);
-    //    resource.transform.position = cargoPlace.position;
-    //    _isHaveResource = true;
-    //    _isHaveCommand = false;
-
-    //}
 
     private void LoadCargo(Resource resource)
     {
-        // Сначала делаем ресурс дочерним cargoPlace!
-        resource.transform.SetParent(cargoPlace);
-
-        // Сброс локальных координат — чтобы оказался ровно в позиции cargoPlace
+        resource.transform.SetParent(cargoPlace, worldPositionStays: false);
         resource.transform.localPosition = Vector3.zero;
         resource.transform.localRotation = Quaternion.identity;
 
-        // Отключаем физику у ресурса, чтобы не "брыкался"
-        Rigidbody rb = resource.GetComponent<Rigidbody>();
-        if (rb != null)
+        if (resource.TryGetComponent<Rigidbody>(out var rb))
         {
             rb.isKinematic = true;
             rb.detectCollisions = false;
@@ -162,9 +220,31 @@ public class Drone : MonoBehaviour
         _isHaveCommand = false;
     }
 
+    // ---------- РџСѓР±Р»РёС‡РЅРѕРµ API ----------
     public void takeCommand(Transform resource)
     {
         _target = resource;
         _isHaveCommand = true;
+    }
+
+    public void Initialize(Transform baseTransform, Transform[] wayPoints)
+    {
+        _base = baseTransform;
+        _wayPoints = wayPoints ?? System.Array.Empty<Transform>();
+        currentWayPont = 0;
+        GroundClamp(); // РїРѕС‡РµРјСѓ: СЃСЂР°Р·Сѓ РІС‹СЂРѕРІРЅСЏС‚СЊ РІС‹СЃРѕС‚Сѓ РїСЂРё РёРЅРёС†РёР°Р»РёР·Р°С†РёРё
+    }
+
+    public void SetBase(Transform newBase) => _base = newBase;
+    public Transform GetHome() => _base;
+
+    public void SetHome(Counter counter) { homeCounter = counter; homeBuild = null; }
+    public void SetHome(BuildSite build) { homeBuild = build; homeCounter = null; }
+
+    public Transform GetDropTarget()
+    {
+        if (homeBuild != null) return homeBuild.transform;
+        if (homeCounter != null) return homeCounter.transform;
+        return _base;
     }
 }
